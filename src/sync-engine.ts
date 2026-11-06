@@ -64,6 +64,22 @@ export class SyncEngine {
     return this.todoistService.getProjectName(projectId) ?? null;
   }
 
+  /**
+   * Build a Todoist task description with a clickable source link back to the
+   * Obsidian note. The link uses the obsidian:// URI scheme so clicking in
+   * Todoist opens the note directly in the Obsidian app.
+   */
+  private buildDescriptionWithSource(filePath: string, existingDescription?: string): string {
+    const noteRef = filePath.replace(/\.md$/i, '');
+    const vault = encodeURIComponent(this.app.vault.getName());
+    const file = encodeURIComponent(noteRef);
+    const sourceLine = `Source: [${noteRef}](obsidian://open?vault=${vault}&file=${file})`;
+    if (existingDescription && existingDescription.trim().length > 0) {
+      return `${sourceLine}\n\n${existingDescription}`;
+    }
+    return sourceLine;
+  }
+
   getSyncState(): SyncState {
     return this.syncState;
   }
@@ -337,7 +353,7 @@ export class SyncEngine {
       priority: task.priority,
       dueDate: task.dueDate ?? undefined,
       labels: task.labels,
-      description: task.description,
+      description: this.buildDescriptionWithSource(task.filePath, task.description),
     });
 
     await this.updateObsidianTaskLine(task, (line) => addTodoistIdToLine(line, todoistTask.id));
@@ -774,6 +790,7 @@ export class SyncEngine {
         priority: parsed.priority,
         dueDate: parsed.dueDate ?? undefined,
         labels: parsed.labels,
+        description: this.buildDescriptionWithSource(filePath),
       });
 
       const file = this.app.vault.getAbstractFileByPath(filePath);
