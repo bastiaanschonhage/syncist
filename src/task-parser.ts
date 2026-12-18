@@ -21,8 +21,9 @@ const PATTERNS = {
   lowPriority: /🔽/,
   // Alternative text-based due date: due:YYYY-MM-DD
   textDueDate: /due:(\d{4}-\d{2}-\d{2})/i,
-  // Project metadata: 📁 ProjectName
-  project: new RegExp('📁\\s*([^\\s#📅🔺⏫🔼🔽<]+)', 'u'),
+  // Project metadata: 📁 Project Name. The name may contain spaces (and
+  // emoji), so it runs until the next metadata marker or the end of the line.
+  project: /📁\s*(.+?)(?=\s+#[\w-]|\s+due:\d|\s*(?:📅|⏳|🛫|✅|🔺|⏫|🔼|🔽|<!--)|\s*$)/u,
   // Any priority emoji (used when a shorthand priority replaces it)
   anyPriorityEmoji: /[ \t]*(🔺|⏫|🔼|🔽)/gu,
 };
@@ -244,7 +245,7 @@ export function parseTaskLine(
   const labels = extractLabels(taskContent, syncTag);
   const content = cleanTaskContent(taskContent, syncTag, parseShorthand);
   const indentLevel = getIndentLevel(line);
-  const projectName = extractProjectName(taskContent);
+  const projectName = extractProjectName(parseShorthand ? stripActiveShorthand(taskContent) : taskContent);
 
   return {
     originalLine: line,
@@ -254,6 +255,7 @@ export function parseTaskLine(
     isCompleted,
     todoistId,
     parentId: null,
+    parentLineNumber: null,
     indentLevel,
     dueDate,
     priority,
@@ -347,10 +349,7 @@ function cleanTaskContent(content: string, syncTag: string, parseShorthand: bool
   let cleaned = content;
 
   if (parseShorthand) {
-    const priority = findActivePriority(cleaned);
-    if (priority) cleaned = replaceMatch(cleaned, priority, '');
-    const date = findActiveDate(cleaned);
-    if (date) cleaned = replaceMatch(cleaned, date, '');
+    cleaned = stripActiveShorthand(cleaned);
   }
 
   cleaned = cleaned.replace(/<!--\s*todoist-id:\s*[\w]+\s*-->/g, '');
@@ -383,23 +382,56 @@ function cleanTaskContent(content: string, syncTag: string, parseShorthand: bool
 }
 
 /**
+ * Remove the shorthand priority and date that apply to this text (they are
+ * metadata, not part of the title or a project name).
+ */
+function stripActiveShorthand(text: string): string {
+  let result = text;
+  const priority = findActivePriority(result);
+  if (priority) result = replaceMatch(result, priority, '');
+  const date = findActiveDate(result);
+  if (date) result = replaceMatch(result, date, '');
+  return result;
+}
+
+/**
+ * Whether a task line carries the sync tag itself (rather than inheriting
+ * sync from a parent task).
+ */
+export function lineHasSyncTag(line: string, syncTag: string): boolean {
+  return new RegExp(escapeRegex(syncTag), 'i').test(line);
+}
+
+/**
  * Escape special regex characters in a string
  */
 function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export interface BuildTaskLineOptions {
+  /** Leading whitespace to use; defaults to one tab per indent level */
+  indent?: string;
+  /** Whether to write the sync tag; defaults to top-level tasks only */
+  includeSyncTag?: boolean;
+}
+
 /**
  * Build an Obsidian task line from parsed task data.
- * Only adds the sync tag to top-level tasks (indentLevel === 0).
+ * By default only top-level tasks (indentLevel === 0) get the sync tag, as
+ * subtasks inherit sync from their parent. When rewriting an existing line,
+ * pass includeSyncTag so an indented task that carries its own tag keeps it.
  */
-export function buildTaskLine(task: ParsedObsidianTask, syncTag: string): string {
-  const indent = '\t'.repeat(task.indentLevel);
+export function buildTaskLine(
+  task: ParsedObsidianTask,
+  syncTag: string,
+  options: BuildTaskLineOptions = {}
+): string {
+  const indent = options.indent ?? '\t'.repeat(task.indentLevel);
   const checkbox = task.isCompleted ? '[x]' : '[ ]';
   let line = `${indent}- ${checkbox} ${task.content}`;
 
-  // Only top-level tasks carry the sync tag; subtasks inherit from parent
-  if (task.indentLevel === 0) {
+  if (options.includeSyncTag ?? task.indentLevel === 0) {
     line += ` ${syncTag}`;
   }
 
@@ -520,6 +552,7 @@ export function parseTasksFromContent(
       if (parentStack.length > 0) {
         const parent = parentStack[parentStack.length - 1].task;
         task.parentId = parent.todoistId;
+        task.parentLineNumber = parent.lineNumber;
       }
 
       const description = extractDescription(lines, i);
@@ -544,6 +577,7 @@ export function parseTasksFromContent(
         if (task) {
           const parent = parentStack[parentStack.length - 1].task;
           task.parentId = parent.todoistId;
+          task.parentLineNumber = parent.lineNumber;
 
           const description = extractDescription(lines, i);
           task.description = description;
@@ -555,11 +589,13 @@ export function parseTasksFromContent(
       }
     }
 
-    // Non-task line: if it's at base indentation, clear the parent stack
-    if (line.trim() === '' || (line.trim() && lineIndent === 0 && !PATTERNS.task.test(line))) {
-      // Only clear if it's a non-indented non-task line
-      if (lineIndent === 0 && line.trim() !== '') {
-        parentStack.length = 0;
+    // Any other non-blank line (a plain bullet, heading or text) closes the
+    // tasks at its indentation or deeper: a task below it belongs to that
+    // line, not to an earlier synced task. Deeper lines (a task's description)
+    // keep the parent open.
+    if (line.trim() !== '' && !PATTERNS.task.test(line)) {
+      while (parentStack.length > 0 && parentStack[parentStack.length - 1].indentLevel >= lineIndent) {
+        parentStack.pop();
       }
     }
   }

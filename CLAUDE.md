@@ -48,8 +48,8 @@ Tasks are identified by the sync tag (default `#todoist`) and carry metadata as 
 - Due date: `📅 YYYY-MM-DD`
 - Priority: `🔺` (p1) / `⏫` (p2) / `🔼` (p3) / `🔽` or none (p4)
 - Labels: `#label-name` (hashtags, excluding sync tag)
-- Project: `📁 ProjectName`
-- Subtask hierarchy: indentation level
+- Project: `📁 Project Name` (may contain spaces; runs until the next metadata marker or the end of the line)
+- Subtask hierarchy: indentation level, as parsed by `parseTasksFromContent()` (which sets `parentLineNumber`). A plain bullet or other text closes the tasks at its indentation, so a tagged task under a plain bullet is top-level. A subtask whose parent has no Todoist ID is not created until the parent is.
 
 Shorthand (setting `parseShorthand`, default on): `p1`–`p4` for priority and `today` / `tomorrow` / `dd/mm` / `dd/mm/yy` / `dd/mm/yyyy` for the due date, as separate words. The last priority / date on the line wins (shorthand or emoji), so words left in the title after normalization are not re-parsed. `normalizeShorthand()` rewrites the active shorthand to the emoji format at the start of each sync (after the vault scan), so relative dates are pinned. `src/shorthand-highlighter.ts` is a CodeMirror extension that highlights the active shorthand in the editor.
 

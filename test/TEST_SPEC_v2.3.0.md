@@ -150,6 +150,41 @@ These tests verify that existing functionality still works correctly after the v
 3. **Expected**: Neither line gets a `todoist-id` -- they are not synced
 - [ ] **PASS** / **FAIL**
 
+### B7. Tagged task under a plain bullet is not attached to an earlier task
+
+1. In `Subtasks.md`, below the tasks above, add:
+   ```
+   - [ ] Earlier task #todoist
+
+   - Meeting notes
+   	- [ ] Follow up with Anna #todoist
+   ```
+2. Sync
+3. **Expected**:
+   - "Follow up with Anna" is a top-level task in Todoist, not a subtask of "Earlier task"
+   - Its line keeps `#todoist` after the sync, and after a second sync
+- [ ] **PASS** / **FAIL**
+
+### B8. Subtask of a parent that failed to sync is not created on its own
+
+1. Add a parent with a project and a subtask, and make the parent's creation fail (e.g. temporarily go offline right after starting the sync, or use an invalid label that the API rejects)
+2. Sync
+3. **Expected**: The subtask is not created as a separate top-level task; after fixing the cause and syncing again, the parent and subtask are created as parent and subtask
+- [ ] **PASS** / **FAIL**
+
+### B9. Project names with spaces
+
+1. Add `- [ ] Spaced project test #todoist 📁 <a project with a space in its name>`
+2. Sync twice
+3. **Expected**: The task goes to that project, and the title in Obsidian and Todoist stays "Spaced project test" (no part of the project name is added to the title)
+- [ ] **PASS** / **FAIL**
+
+### B10. Unchanged tasks are not rewritten
+
+1. Sync, wait, and sync again without changing anything
+2. **Expected**: Notes with synced tasks (open or completed, with or without subtasks) are not modified by the second sync (file modified time unchanged)
+- [ ] **PASS** / **FAIL**
+
 ---
 
 ## Part C: Feature 2 - Import Task from Todoist

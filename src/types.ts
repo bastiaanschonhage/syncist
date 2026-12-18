@@ -131,6 +131,12 @@ export interface ParsedObsidianTask {
   todoistId: string | null;
   /** Todoist parent task ID (for subtasks) */
   parentId: string | null;
+  /**
+   * Line number of the parent task in the same file, or null for a top-level
+   * task. Set by the parser from the note's structure, so a subtask can find
+   * a parent that only gets its Todoist ID during this sync.
+   */
+  parentLineNumber: number | null;
   /** Indentation level (0 = top-level, 1 = first indent, etc.) */
   indentLevel: number;
   /** Due date in YYYY-MM-DD format */

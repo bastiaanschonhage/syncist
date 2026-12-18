@@ -102,6 +102,10 @@ export class TodoistService {
     return this.reverseProjectCache.get(name.toLowerCase());
   }
 
+  getInboxProjectId(): string | null {
+    return this.inboxProjectId;
+  }
+
   isInboxProject(projectId: string): boolean {
     return this.inboxProjectId === projectId;
   }

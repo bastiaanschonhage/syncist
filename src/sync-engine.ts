@@ -8,6 +8,7 @@ import {
   generateContentHash,
   normalizeShorthand,
   parseTaskLine,
+  lineHasSyncTag,
 } from './task-parser';
 import {
   ParsedObsidianTask,
@@ -78,6 +79,19 @@ export class SyncEngine {
       return `${sourceLine}\n\n${existingDescription}`;
     }
     return sourceLine;
+  }
+
+  /**
+   * Whether the Obsidian task's project (📁, or the default project when it
+   * has none) differs from the task's project in Todoist. Subtasks always
+   * share their parent's project in Todoist, so they are not compared.
+   */
+  private projectDiffers(obsidianTask: ParsedObsidianTask, todoistTask: TodoistTask): boolean {
+    if (todoistTask.parentId) return false;
+    const expectedProjectId = obsidianTask.projectName
+      ? this.todoistService.getProjectIdByName(obsidianTask.projectName)
+      : this.settings.defaultProjectId || this.todoistService.getInboxProjectId();
+    return expectedProjectId !== todoistTask.projectId;
   }
 
   getSyncState(): SyncState {
@@ -153,9 +167,12 @@ export class SyncEngine {
       // This ensures parent Todoist IDs are available when creating subtasks.
       const sortedNewTasks = [...newObsidianTasks].sort((a, b) => a.indentLevel - b.indentLevel);
 
-      // Track newly created tasks so children can reference their Todoist IDs.
-      // Maps "filePath:lineNumber" to the created Todoist task ID.
-      const createdTaskMap = new Map<string, string>();
+      // Todoist IDs by "filePath:lineNumber", so a subtask can find its
+      // parent's ID, including a parent that is created in this same sync.
+      const taskIdsByLine = new Map<string, string>();
+      for (const task of obsidianTasks) {
+        if (task.todoistId) taskIdsByLine.set(`${task.filePath}:${task.lineNumber}`, task.todoistId);
+      }
       // Also track the IDs themselves so the stale-entry cleanup below does not
       // remove entries that were just added in this sync cycle.
       const newlyCreatedIds = new Set<string>();
@@ -164,16 +181,21 @@ export class SyncEngine {
         await new Promise(resolve => window.setTimeout(resolve, 0));
         const task = sortedNewTasks[i];
         try {
-          // Resolve parentId: use the task's existing parentId, or look up from
-          // a task that was just created in this same sync cycle.
-          let parentId = task.parentId;
-          if (!parentId && task.indentLevel > 0) {
-            parentId = this.findParentTodoistId(task, obsidianTasks, createdTaskMap);
+          // A subtask needs its parent's Todoist ID. If the parent has none
+          // (its creation failed), wait for a later sync rather than creating
+          // the subtask as a separate top-level task.
+          let parentId: string | null = null;
+          if (task.parentLineNumber !== null) {
+            parentId = taskIdsByLine.get(`${task.filePath}:${task.parentLineNumber}`) ?? null;
+            if (!parentId) {
+              console.debug(`Todoist Sync: Skipping "${task.content}" until its parent task is synced`);
+              continue;
+            }
           }
 
           console.debug(`Todoist Sync: Creating task ${i + 1}/${sortedNewTasks.length}: "${task.content}" (parent: ${parentId ?? 'none'})`);
           const todoistTask = await this.createTodoistTaskWithParent(task, parentId);
-          createdTaskMap.set(`${task.filePath}:${task.lineNumber}`, todoistTask.id);
+          taskIdsByLine.set(`${task.filePath}:${task.lineNumber}`, todoistTask.id);
           newlyCreatedIds.add(todoistTask.id);
           result.created++;
         } catch (error) {
@@ -190,6 +212,11 @@ export class SyncEngine {
         const todoistTask = todoistTaskMap.get(todoistId);
 
         if (!todoistTask) {
+          if (obsidianTask.isCompleted) {
+            // Completed on both sides: nothing to write, just stop tracking it
+            delete this.syncState.tasks[todoistId];
+            continue;
+          }
           try {
             console.debug(`Todoist Sync: Task ${todoistId} not found in Todoist, marking completed`);
             await this.markObsidianTaskCompleted(obsidianTask);
@@ -244,28 +271,6 @@ export class SyncEngine {
   }
 
   /**
-   * Find the Todoist parent ID for a subtask by walking up the indent hierarchy.
-   */
-  private findParentTodoistId(
-    task: ParsedObsidianTask,
-    allTasks: ParsedObsidianTask[],
-    createdTaskMap: Map<string, string>
-  ): string | null {
-    // Look backwards through tasks in the same file for the nearest parent
-    const samefile = allTasks.filter(t => t.filePath === task.filePath && t.lineNumber < task.lineNumber);
-    for (let i = samefile.length - 1; i >= 0; i--) {
-      const candidate = samefile[i];
-      if (candidate.indentLevel < task.indentLevel) {
-        // Found the parent -- return its Todoist ID (existing or newly created)
-        if (candidate.todoistId) return candidate.todoistId;
-        const key = `${candidate.filePath}:${candidate.lineNumber}`;
-        return createdTaskMap.get(key) ?? null;
-      }
-    }
-    return null;
-  }
-
-  /**
    * Get all tasks from all markdown files in the vault
    */
   private async getAllObsidianTasks(): Promise<ParsedObsidianTask[]> {
@@ -316,20 +321,17 @@ export class SyncEngine {
       if (!(file instanceof TFile)) continue;
 
       try {
-        const content = await this.app.vault.read(file);
-        const lines = content.split('\n');
-        let changed = false;
-        for (const task of fileTasks) {
-          // Skip lines edited since the scan; they are picked up next sync
-          if (lines[task.lineNumber] !== task.originalLine) continue;
-          const normalized = normalizeShorthand(task.originalLine);
-          lines[task.lineNumber] = normalized;
-          task.originalLine = normalized;
-          changed = true;
-        }
-        if (changed) {
-          await this.app.vault.modify(file, lines.join('\n'));
-        }
+        await this.app.vault.process(file, (content) => {
+          const lines = content.split('\n');
+          for (const task of fileTasks) {
+            // Skip lines edited since the scan; they are picked up next sync
+            if (lines[task.lineNumber] !== task.originalLine) continue;
+            const normalized = normalizeShorthand(task.originalLine);
+            lines[task.lineNumber] = normalized;
+            task.originalLine = normalized;
+          }
+          return lines.join('\n');
+        });
       } catch (error) {
         console.error(`Todoist Sync: Failed to normalize shorthand in ${filePath}:`, error);
       }
@@ -430,8 +432,7 @@ export class SyncEngine {
     const obsidianLabels = [...obsidianTask.labels].sort();
     const labelsDiffer = JSON.stringify(todoistLabels) !== JSON.stringify(obsidianLabels);
 
-    const todoistProjectName = this.todoistService.getProjectName(todoistTask.projectId) ?? null;
-    const projectDiffers = todoistProjectName !== (obsidianTask.projectName ?? null);
+    const projectDiffers = this.projectDiffers(obsidianTask, todoistTask);
 
     const hasChanges = contentDiffers || priorityDiffers || dueDateDiffers || labelsDiffer || projectDiffers;
 
@@ -546,7 +547,11 @@ export class SyncEngine {
     obsidianTask: ParsedObsidianTask,
     todoistTask: TodoistTask
   ): Promise<void> {
-    const projectName = this.resolveProjectName(todoistTask.projectId);
+    // A subtask's project is inherited from its parent, so it isn't written
+    // on the subtask line
+    const projectName = todoistTask.parentId
+      ? obsidianTask.projectName
+      : this.resolveProjectName(todoistTask.projectId);
 
     const updatedTask: ParsedObsidianTask = {
       ...obsidianTask,
@@ -558,8 +563,14 @@ export class SyncEngine {
       projectName,
     };
 
-    const newLine = buildTaskLine(updatedTask, this.settings.syncTag);
-    await this.replaceLineInFile(obsidianTask.filePath, obsidianTask.lineNumber, newLine);
+    // Keep the line's own indentation and sync tag: an indented task that
+    // carries the tag would otherwise drop out of sync
+    const original = obsidianTask.originalLine;
+    const newLine = buildTaskLine(updatedTask, this.settings.syncTag, {
+      indent: original.match(/^\s*/)?.[0] ?? '',
+      includeSyncTag: lineHasSyncTag(original, this.settings.syncTag),
+    });
+    await this.updateObsidianTaskLine(obsidianTask, () => newLine);
   }
 
   /**
@@ -570,7 +581,10 @@ export class SyncEngine {
   }
 
   /**
-   * Update a specific line in the Obsidian task
+   * Rewrite the line of an Obsidian task. The line is looked up again in the
+   * current file (by Todoist ID, or by its scanned text), since lines may have
+   * moved since the vault scan; writing to a stale line number would put the
+   * change, such as a new Todoist ID, on the wrong task.
    */
   private async updateObsidianTaskLine(
     task: ParsedObsidianTask,
@@ -581,39 +595,35 @@ export class SyncEngine {
       throw new Error(`File not found: ${task.filePath}`);
     }
 
-    const content = await this.app.vault.read(file);
-    const lines = content.split('\n');
+    let found = true;
+    await this.app.vault.process(file, (content) => {
+      const lines = content.split('\n');
+      const index = this.findTaskLine(lines, task);
+      if (index === -1) {
+        found = false;
+        return content;
+      }
+      lines[index] = transform(lines[index]);
+      return lines.join('\n');
+    });
 
-    if (task.lineNumber >= lines.length) {
-      throw new Error(`Line number out of range: ${task.lineNumber}`);
+    if (!found) {
+      throw new Error(`Task line not found in ${task.filePath}: ${task.content}`);
     }
-
-    lines[task.lineNumber] = transform(lines[task.lineNumber]);
-    await this.app.vault.modify(file, lines.join('\n'));
   }
 
   /**
-   * Replace a line in a file
+   * Find the current line index of a task, preferring its scanned line number.
    */
-  private async replaceLineInFile(
-    filePath: string,
-    lineNumber: number,
-    newLine: string
-  ): Promise<void> {
-    const file = this.app.vault.getAbstractFileByPath(filePath);
-    if (!(file instanceof TFile)) {
-      throw new Error(`File not found: ${filePath}`);
+  private findTaskLine(lines: string[], task: ParsedObsidianTask): number {
+    const matches = task.todoistId
+      ? (line: string) => line.includes(`todoist-id:${task.todoistId}`)
+      : (line: string) => line === task.originalLine;
+
+    if (task.lineNumber < lines.length && matches(lines[task.lineNumber])) {
+      return task.lineNumber;
     }
-
-    const content = await this.app.vault.read(file);
-    const lines = content.split('\n');
-
-    if (lineNumber >= lines.length) {
-      throw new Error(`Line number out of range: ${lineNumber}`);
-    }
-
-    lines[lineNumber] = newLine;
-    await this.app.vault.modify(file, lines.join('\n'));
+    return lines.findIndex(matches);
   }
 
   /**
@@ -636,6 +646,7 @@ export class SyncEngine {
       isCompleted: task.isCompleted,
       todoistId: task.id,
       parentId: task.parentId ?? null,
+      parentLineNumber: null,
       indentLevel: 0,
       dueDate: TodoistService.parseDueDate(task),
       priority: task.priority as TodoistPriority,
@@ -672,6 +683,7 @@ export class SyncEngine {
         isCompleted: sub.isCompleted,
         todoistId: sub.id,
         parentId: sub.parentId ?? task.id,
+        parentLineNumber: lineNumber,
         indentLevel: 1,
         dueDate: TodoistService.parseDueDate(sub),
         priority: sub.priority as TodoistPriority,
