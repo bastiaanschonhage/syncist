@@ -127,6 +127,11 @@ Indent tasks beneath a `#todoist`-tagged parent. Subtasks inherit the sync tag a
 - Subtasks are synced as Todoist subtasks (using `parentId`)
 - New indented tasks without a Todoist ID are created as subtasks on the next sync
 - Subtask hierarchy is preserved in both directions
+- A `#todoist` task indented under a plain bullet (not under another synced task) is synced as its own top-level task, so you can add tasks inside meeting notes:
+  ```markdown
+  - Meeting with Anna
+    - [ ] Send the proposal #todoist
+  ```
 
 #### Importing Tasks from Todoist
 Use the command **"Import task from Todoist"** to search for any open Todoist task and insert it at your cursor:
@@ -142,7 +147,7 @@ Assign a project to a task using the `📁` emoji:
 - [ ] Design review #todoist #design #urgent 📁 WorkProject 📅 2026-03-05 <!-- todoist-id:123 -->
 ```
 
-- `📁 ProjectName` sets the Todoist project for the task (overrides the default project)
+- `📁 Project Name` sets the Todoist project for the task (overrides the default project). Names may contain spaces; put `📁` after the task title, as the name runs until the next metadata (`#tag`, `📅`, priority) or the end of the line
 - `#hashtags` (other than the sync tag) are synced as Todoist labels, bidirectionally
 - Project names are resolved from the Todoist project list and cached
 
